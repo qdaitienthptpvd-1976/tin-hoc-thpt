@@ -71,7 +71,7 @@ create policy "update own profile" on public.profiles for update to authenticate
 create policy "teacher creates classes" on public.classes for insert to authenticated with check(teacher_id=auth.uid() and public.is_teacher());
 create policy "teacher reads own classes; students read enrolled" on public.classes for select to authenticated using(teacher_id=auth.uid() or public.is_enrolled(id));
 create policy "teacher updates own classes" on public.classes for update to authenticated using(teacher_id=auth.uid() and public.is_teacher()) with check(teacher_id=auth.uid() and public.is_teacher());
-create policy "student enrolls self" on public.enrollments for insert to authenticated with check(student_id=auth.uid() and exists(select 1 from public.classes c where c.id=class_id));
+drop policy if exists "student enrolls self" on public.enrollments;
 create policy "read enrollments" on public.enrollments for select to authenticated using(student_id=auth.uid() or exists(select 1 from public.classes c where c.id=class_id and c.teacher_id=auth.uid()));
 create policy "teacher manages assignments" on public.assignments for all to authenticated using(exists(select 1 from public.classes c where c.id=class_id and c.teacher_id=auth.uid() and public.is_teacher())) with check(exists(select 1 from public.classes c where c.id=class_id and c.teacher_id=auth.uid() and public.is_teacher()));
 create policy "students read class assignments" on public.assignments for select to authenticated using(public.is_enrolled(class_id));
@@ -82,3 +82,18 @@ create policy "student reads own submissions; teacher reads class submissions" o
 create policy "student updates own submission" on public.submissions for update to authenticated using(student_id=auth.uid()) with check(student_id=auth.uid());
 -- Cấp quyền giáo viên sau khi người đó đăng ký tài khoản:
 -- update public.profiles set role='teacher' where id=(select id from auth.users where email='EMAIL_GIAO_VIEN');
+
+-- Tham gia lớp an toàn: mã lớp được kiểm tra tại máy chủ, không thể bỏ qua từ trình duyệt.
+create or replace function public.join_class_by_code(code_input text)
+returns uuid language plpgsql security definer set search_path=public as $$
+declare target_id uuid;
+begin
+ if auth.uid() is null then raise exception 'Bạn cần đăng nhập.'; end if;
+ select id into target_id from public.classes where upper(join_code)=upper(trim(code_input));
+ if target_id is null then raise exception 'Mã lớp không hợp lệ.'; end if;
+ insert into public.enrollments(class_id,student_id) values(target_id,auth.uid())
+ on conflict(class_id,student_id) do nothing;
+ return target_id;
+end; $$;
+revoke all on function public.join_class_by_code(text) from public;
+grant execute on function public.join_class_by_code(text) to authenticated;
