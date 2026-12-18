@@ -97,3 +97,54 @@ begin
 end; $$;
 revoke all on function public.join_class_by_code(text) from public;
 grant execute on function public.join_class_by_code(text) to authenticated;
+
+-- Quiz answers are never exposed to student browser clients.
+drop policy if exists "read quizzes for enrolled classes" on public.quizzes;
+create or replace function public.get_student_quiz(assignment_input uuid)
+returns table(assignment_id uuid, questions jsonb)
+language plpgsql security definer set search_path=public as $$
+declare q jsonb; class_target uuid;
+begin
+ if auth.uid() is null then raise exception 'Bạn cần đăng nhập.'; end if;
+ select a.class_id into class_target from public.assignments a where a.id=assignment_input;
+ if class_target is null or not public.is_enrolled(class_target) then raise exception 'Bạn không thuộc lớp được giao bài.'; end if;
+ select coalesce(jsonb_agg(item.value - 'answer' order by item.ordinality),'[]'::jsonb)
+ into q from public.quizzes z cross join lateral jsonb_array_elements(z.questions) with ordinality item(value,ordinality)
+ where z.assignment_id=assignment_input;
+ return query select assignment_input,coalesce(q,'[]'::jsonb);
+end; $$;
+create or replace function public.submit_student_quiz(assignment_input uuid, answers_input jsonb)
+returns numeric language plpgsql security definer set search_path=public as $$
+declare q jsonb; class_target uuid; total int; correct int; i int; answer_val int; given_val int; result numeric(5,2);
+begin
+ if auth.uid() is null then raise exception 'Bạn cần đăng nhập.'; end if;
+ select a.class_id into class_target from public.assignments a where a.id=assignment_input;
+ if class_target is null or not public.is_enrolled(class_target) then raise exception 'Bạn không thuộc lớp được giao bài.'; end if;
+ select z.questions into q from public.quizzes z where z.assignment_id=assignment_input limit 1;
+ if q is null or jsonb_typeof(answers_input)<>'array' then raise exception 'Bài kiểm tra hoặc câu trả lời không hợp lệ.'; end if;
+ total:=jsonb_array_length(q);
+ if jsonb_array_length(answers_input)<>total then raise exception 'Số câu trả lời không khớp.'; end if;
+ correct:=0;
+ for i in 0..total-1 loop
+  answer_val:=(q->i->>'answer')::int;
+  given_val:=case when jsonb_typeof(answers_input->i)='number' then (answers_input->>i)::int else -1 end;
+  if given_val=answer_val then correct:=correct+1; end if;
+ end loop;
+ result:=round((correct::numeric*10)/greatest(total,1),2);
+ insert into public.submissions(assignment_id,student_id,answers,score)
+ values(assignment_input,auth.uid(),answers_input,result)
+ on conflict(assignment_id,student_id) do update set answers=excluded.answers,score=excluded.score,submitted_at=now();
+ return result;
+end; $$;
+revoke all on function public.get_student_quiz(uuid) from public;
+revoke all on function public.submit_student_quiz(uuid,jsonb) from public;
+grant execute on function public.get_student_quiz(uuid) to authenticated;
+grant execute on function public.submit_student_quiz(uuid,jsonb) to authenticated;
+-- Giáo viên xem tên học sinh đã nộp: bổ sung quyền đọc hồ sơ có điều kiện.
+drop policy if exists "read own profile" on public.profiles;
+create policy "read profiles for self or own class teachers" on public.profiles for select to authenticated using (
+ id=auth.uid() or exists (
+  select 1 from public.enrollments e join public.classes c on c.id=e.class_id
+  where e.student_id=profiles.id and c.teacher_id=auth.uid()
+ )
+);
