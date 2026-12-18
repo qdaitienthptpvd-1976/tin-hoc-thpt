@@ -148,3 +148,7 @@ create policy "read profiles for self or own class teachers" on public.profiles 
   where e.student_id=profiles.id and c.teacher_id=auth.uid()
  )
 );
+
+-- Chỉ RPC submit_student_quiz được phép ghi bài nộp và điểm; học sinh không thể tự sửa điểm qua API.
+drop policy if exists "student submits own work" on public.submissions;
+drop policy if exists "student updates own submission" on public.submissions;
